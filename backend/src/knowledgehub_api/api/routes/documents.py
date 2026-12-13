@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from knowledgehub_api.config import settings
 from knowledgehub_api.db import get_session
 from knowledgehub_api.models import Document
+from knowledgehub_api.rag.embedder import embed_texts
 from knowledgehub_api.rag.loader import load_document
+from knowledgehub_api.rag.splitter import split_documents
 from knowledgehub_api.storage import delete_file, save_bytes
 
 
@@ -46,6 +48,33 @@ class LoadedDocument(BaseModel):
     num_documents: int
     total_chars: int
     documents: list[LoadedChunk]
+
+
+class ChunkedDocument(BaseModel):
+    document_id: uuid.UUID
+    filename: str
+    num_chunks: int
+    chunk_size: int
+    chunk_overlap: int
+    chunks: list[LoadedChunk]
+
+
+class EmbeddedChunkPreview(BaseModel):
+    chunk_index: int
+    source: str | None
+    page: int | None
+    text_preview: str
+    vector_dims: int
+    vector_head: list[float]  # first 8 numbers only — the full vector is big
+
+
+class EmbeddedDocument(BaseModel):
+    document_id: uuid.UUID
+    filename: str
+    num_chunks: int
+    embedding_model: str
+    vector_dims: int
+    chunks: list[EmbeddedChunkPreview]
 
 
 @router.get("", response_model=list[DocumentOut])
@@ -124,6 +153,96 @@ async def preview_loaded_document(
                 metadata=d.metadata,
             )
             for d in loaded
+        ],
+    )
+
+
+@router.get("/{doc_id}/chunks", response_model=ChunkedDocument)
+async def preview_chunks(
+    doc_id: uuid.UUID,
+    chunk_size: int = 800,
+    chunk_overlap: int = 120,
+    preview_chars: int = 300,
+    session: AsyncSession = Depends(get_session),
+) -> ChunkedDocument:
+    """
+    RAG Step 2 debug endpoint.
+    Loads the file, then splits it into overlapping chunks.
+    """
+    doc = await session.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    loaded = load_document(doc.storage_path, source_name=doc.filename)
+    chunks = split_documents(
+        loaded, chunk_size=chunk_size, chunk_overlap=chunk_overlap
+    )
+
+    return ChunkedDocument(
+        document_id=doc.id,
+        filename=doc.filename,
+        num_chunks=len(chunks),
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+        chunks=[
+            LoadedChunk(
+                page_content=c.page_content[:preview_chars],
+                metadata=c.metadata,
+            )
+            for c in chunks
+        ],
+    )
+
+
+@router.get("/{doc_id}/embeddings", response_model=EmbeddedDocument)
+async def preview_embeddings(
+    doc_id: uuid.UUID,
+    chunk_size: int = 800,
+    chunk_overlap: int = 120,
+    limit: int = 3,
+    session: AsyncSession = Depends(get_session),
+) -> EmbeddedDocument:
+    """
+    RAG Step 3 debug endpoint.
+    Loads -> splits -> embeds (first `limit` chunks only, to keep the API bill small).
+    Returns the first 8 numbers of each vector so you can see the shape.
+    """
+    doc = await session.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Not found")
+
+    loaded = load_document(doc.storage_path, source_name=doc.filename)
+    chunks = split_documents(
+        loaded, chunk_size=chunk_size, chunk_overlap=chunk_overlap
+    )
+    to_embed = chunks[:limit]
+
+    try:
+        vectors = embed_texts([c.page_content for c in to_embed])
+    except Exception as e:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Embedding failed (is Ollama running?): {e}",
+        )
+
+    dims = len(vectors[0]) if vectors else 0
+
+    return EmbeddedDocument(
+        document_id=doc.id,
+        filename=doc.filename,
+        num_chunks=len(chunks),
+        embedding_model=settings.embedding_model,
+        vector_dims=dims,
+        chunks=[
+            EmbeddedChunkPreview(
+                chunk_index=c.metadata.get("chunk_index"),
+                source=c.metadata.get("source"),
+                page=c.metadata.get("page"),
+                text_preview=c.page_content[:200],
+                vector_dims=len(v),
+                vector_head=v[:8],
+            )
+            for c, v in zip(to_embed, vectors)
         ],
     )
 

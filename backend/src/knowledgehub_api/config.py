@@ -26,6 +26,11 @@ class Settings(BaseSettings):
     chat_model: str = "claude-sonnet-5-5"
     chat_temperature: float = 0.2
 
+    # Local embeddings via Ollama
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    embedding_model: str = "nomic-embed-text"
+    embedding_dims: int = 768
+
     storage_dir: str = "storage/documents"
     max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB
 
