@@ -1,3 +1,4 @@
+from pydantic import PostgresDsn
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -14,6 +15,16 @@ class Settings(BaseSettings):
         "http://localhost:5173",
         "http://127.0.0.1:5173",
     ]
+
+    database_url: PostgresDsn = PostgresDsn(
+        "postgresql+asyncpg://knowledgehub:knowledgehub@localhost:5432/knowledgehub"
+    )
+    db_echo: bool = False
+
+    @property
+    def sync_database_url(self) -> str:
+        """psycopg-compatible URL for Alembic (sync driver)."""
+        return str(self.database_url).replace("+asyncpg", "")
 
 
 settings = Settings()
