@@ -1,22 +1,64 @@
-import { useState } from "react"
-import { Button } from "@/components/ui/button"
+import { useEffect, useState } from "react"
+import { DocumentPanel } from "@/components/document-panel"
+import { ChatPanel } from "@/components/chat-panel"
+import {
+  deleteDocument,
+  listDocuments,
+  uploadDocument,
+  type DocumentDto,
+} from "@/lib/api"
 
 function App() {
-  const [count, setCount] = useState(0)
+  const [docs, setDocs] = useState<DocumentDto[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    listDocuments()
+      .then(setDocs)
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+  }, [])
+
+  async function handleAdd(files: FileList) {
+    setUploading(true)
+    setError(null)
+    try {
+      const uploaded: DocumentDto[] = []
+      for (const file of Array.from(files)) {
+        uploaded.push(await uploadDocument(file))
+      }
+      setDocs((prev) => [...uploaded, ...prev])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  async function handleRemove(id: string) {
+    const prev = docs
+    setDocs((d) => d.filter((x) => x.id !== id))
+    try {
+      await deleteDocument(id)
+    } catch (e) {
+      setDocs(prev)
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
 
   return (
-    <main className="min-h-svh flex flex-col items-center justify-center gap-6 p-8">
-      <h1 className="text-4xl font-semibold tracking-tight">KnowledgeHub AI</h1>
-      <p className="text-muted-foreground">
-        React + TypeScript + Vite · Tailwind CSS v4 · ShadCN UI
-      </p>
-      <div className="flex items-center gap-3">
-        <Button onClick={() => setCount((c) => c + 1)}>Count is {count}</Button>
-        <Button variant="outline" onClick={() => setCount(0)}>
-          Reset
-        </Button>
-      </div>
-    </main>
+    <div className="flex h-svh">
+      <DocumentPanel
+        docs={docs}
+        uploading={uploading}
+        error={error}
+        onAdd={handleAdd}
+        onRemove={handleRemove}
+      />
+      <main className="flex-1 min-w-0">
+        <ChatPanel />
+      </main>
+    </div>
   )
 }
 

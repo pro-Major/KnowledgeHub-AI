@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     )
     db_echo: bool = False
 
+    anthropic_api_key: str | None = None
+    openai_api_key: str | None = None
+    chat_model: str = "claude-sonnet-5-5"
+    chat_temperature: float = 0.2
+
+    storage_dir: str = "storage/documents"
+    max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB
+
     @property
     def sync_database_url(self) -> str:
         """psycopg-compatible URL for Alembic (sync driver)."""
