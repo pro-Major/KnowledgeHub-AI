@@ -21,13 +21,21 @@ from langchain_chroma import Chroma
 from langchain_core.documents import Document
 
 from knowledgehub_api.config import settings
+from knowledgehub_api.logging_setup import get_logger, timed
 from knowledgehub_api.rag.embedder import get_embedder
+
+
+log = get_logger("rag.vectorstore")
 
 
 @lru_cache(maxsize=1)
 def get_vectorstore() -> Chroma:
     persist_dir = Path(settings.chroma_dir).resolve()
     persist_dir.mkdir(parents=True, exist_ok=True)
+    log.info(
+        f"[RAG:STORE] opening Chroma collection='{settings.chroma_collection}' "
+        f"dir='{persist_dir}'"
+    )
     return Chroma(
         collection_name=settings.chroma_collection,
         embedding_function=get_embedder(),
@@ -41,6 +49,7 @@ def add_chunks(document_id: str, chunks: list[Document]) -> list[str]:
     IDs are '{document_id}:{chunk_index}' so we can delete by prefix later.
     """
     if not chunks:
+        log.info(f"[RAG:STORE] no chunks to add for document_id={document_id}")
         return []
     ids = [f"{document_id}:{c.metadata.get('chunk_index', i)}" for i, c in enumerate(chunks)]
 
@@ -48,11 +57,19 @@ def add_chunks(document_id: str, chunks: list[Document]) -> list[str]:
     for c in chunks:
         c.metadata["document_id"] = document_id
 
-    return get_vectorstore().add_documents(documents=chunks, ids=ids)
+    log.info(
+        f"[RAG:STORE] adding {len(chunks)} chunk(s) to Chroma "
+        f"(document_id={document_id}) — this will embed each chunk"
+    )
+    with timed(log, "[RAG:STORE]", "Chroma.add_documents (embed + persist)"):
+        returned = get_vectorstore().add_documents(documents=chunks, ids=ids)
+    log.info(f"[RAG:STORE] stored {len(returned)} chunk(s)")
+    return returned
 
 
 def delete_by_document(document_id: str) -> None:
     """Remove every chunk that belongs to a document."""
+    log.info(f"[RAG:STORE] delete chunks where document_id={document_id}")
     get_vectorstore().delete(where={"document_id": document_id})
 
 

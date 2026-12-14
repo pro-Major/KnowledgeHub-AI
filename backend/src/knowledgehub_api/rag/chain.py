@@ -13,7 +13,11 @@ from dataclasses import dataclass
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from knowledgehub_api.llm import get_chat_model
+from knowledgehub_api.logging_setup import get_logger, timed
 from knowledgehub_api.rag.retriever import RetrievedChunk, retrieve
+
+
+log = get_logger("rag.chain")
 
 
 SYSTEM_PROMPT = """You are a helpful assistant that answers questions using the \
@@ -79,8 +83,14 @@ async def answer_question(
     history is a list of (role, content) pairs from earlier in the conversation,
     where role is 'user' or 'assistant'. The current question is NOT in history.
     """
+    log.info(f"[RAG:CHAIN] start question='{question[:80]}' k={k}")
     chunks = retrieve(question, k=k)
     context = _format_context(chunks)
+
+    log.info(
+        f"[RAG:PROMPT] built grounding prompt with {len(chunks)} chunk(s), "
+        f"context_chars={len(context)}"
+    )
 
     messages = [SystemMessage(content=SYSTEM_PROMPT.format(context=context))]
     for role, content in history or []:
@@ -91,8 +101,12 @@ async def answer_question(
     messages.append(HumanMessage(content=question))
 
     model = get_chat_model()
-    result = await model.ainvoke(messages)
+    log.info(f"[RAG:LLM] calling model='{getattr(model, 'model', 'unknown')}' "
+             f"messages={len(messages)}")
+    with timed(log, "[RAG:LLM]", "awaiting model response"):
+        result = await model.ainvoke(messages)
     content = result.content if isinstance(result.content, str) else str(result.content)
+    log.info(f"[RAG:LLM] answer_chars={len(content)} citations={len(chunks)}")
 
     return RagAnswer(
         content=content,

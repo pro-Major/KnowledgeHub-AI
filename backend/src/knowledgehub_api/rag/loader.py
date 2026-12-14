@@ -1,11 +1,5 @@
 """
 RAG Step 1 — Document loading.
-
-Turns a file on disk into a list of LangChain `Document` objects:
-
-    Document(page_content="...", metadata={"source": ..., "page": ...})
-
-Every downstream step (splitting, embedding, retrieval) consumes this shape.
 """
 
 from pathlib import Path
@@ -13,16 +7,18 @@ from pathlib import Path
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_core.documents import Document
 
+from knowledgehub_api.logging_setup import get_logger, timed
+
+
+log = get_logger("rag.loader")
+
 
 def load_document(path: str | Path, *, source_name: str | None = None) -> list[Document]:
-    """
-    Load a file and return its content as LangChain Documents.
-
-    - PDFs  -> one Document per page (via pypdf)
-    - .txt / .md / .json / .csv -> one Document for the whole file
-    """
     p = Path(path)
     suffix = p.suffix.lower()
+    display_name = source_name or p.name
+
+    log.info(f"[RAG:LOAD] file='{display_name}' type='{suffix}' size={p.stat().st_size}B")
 
     if suffix == ".pdf":
         loader = PyPDFLoader(str(p))
@@ -31,12 +27,14 @@ def load_document(path: str | Path, *, source_name: str | None = None) -> list[D
     else:
         raise ValueError(f"Unsupported file type: {suffix}")
 
-    docs = loader.load()
+    with timed(log, "[RAG:LOAD]", f"extracting text from '{display_name}'"):
+        docs = loader.load()
 
-    # Overwrite the loader's default "source" (full path on disk) with the
-    # original filename, so metadata is user-friendly.
-    display_name = source_name or p.name
     for d in docs:
         d.metadata["source"] = display_name
 
+    total_chars = sum(len(d.page_content) for d in docs)
+    log.info(
+        f"[RAG:LOAD] produced {len(docs)} Document(s), {total_chars} chars total"
+    )
     return docs

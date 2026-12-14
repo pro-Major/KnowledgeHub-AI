@@ -23,6 +23,7 @@ class Settings(BaseSettings):
 
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
+    gemini_api_key: str | None = None
     chat_model: str = "claude-sonnet-5-5"
     chat_temperature: float = 0.2
 

@@ -9,7 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from knowledgehub_api.config import settings
 from knowledgehub_api.db import get_session
+from knowledgehub_api.logging_setup import get_logger
 from knowledgehub_api.models import Document
+
+
+log = get_logger("api.documents")
 from knowledgehub_api.rag.embedder import embed_texts
 from knowledgehub_api.rag.loader import load_document
 from knowledgehub_api.rag.splitter import split_documents
@@ -138,7 +142,12 @@ async def upload_document(
             detail=f"File exceeds {settings.max_upload_bytes} bytes",
         )
 
+    log.info(
+        f"[API] POST /api/documents filename='{file.filename}' "
+        f"type='{file.content_type}' size={len(data)}B"
+    )
     path, doc_id = save_bytes(file.filename or "document", data)
+    log.info(f"[API] saved to disk: {path}  (document_id={doc_id})")
 
     doc = Document(
         id=doc_id,

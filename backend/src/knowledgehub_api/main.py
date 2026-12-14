@@ -4,7 +4,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from knowledgehub_api.api.routes import api_router
 from knowledgehub_api.config import settings
+from knowledgehub_api.logging_setup import configure_logging
 
+
+configure_logging()
 
 app = FastAPI(title=settings.app_name)
 

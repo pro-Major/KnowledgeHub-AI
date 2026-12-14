@@ -3,8 +3,12 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from knowledgehub_api.logging_setup import get_logger
 from knowledgehub_api.rag.chain import answer_question
 from knowledgehub_api.rag.retriever import retrieve
+
+
+log = get_logger("api.chat")
 
 
 router = APIRouter(prefix="/chat", tags=["chat"])
@@ -50,6 +54,11 @@ async def chat(req: ChatRequest) -> ChatResponse:
     history = [
         (m.role, m.content) for m in req.messages[:-1] if m.role in ("user", "assistant")
     ]
+
+    log.info(
+        f"[API] POST /api/chat question='{question[:80]}' "
+        f"history_turns={len(history)} k={req.k}"
+    )
 
     try:
         ans = await answer_question(question, history=history, k=req.k)
