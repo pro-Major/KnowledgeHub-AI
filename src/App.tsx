@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { DocumentPanel } from "@/components/document-panel"
 import { ChatPanel } from "@/components/chat-panel"
 import {
   deleteDocument,
   listDocuments,
+  reingestDocument,
   uploadDocument,
   type DocumentDto,
 } from "@/lib/api"
@@ -12,6 +13,16 @@ function App() {
   const [docs, setDocs] = useState<DocumentDto[]>([])
   const [uploading, setUploading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const upsertDoc = useCallback((doc: DocumentDto) => {
+    setDocs((prev) => {
+      const idx = prev.findIndex((d) => d.id === doc.id)
+      if (idx === -1) return [doc, ...prev]
+      const next = prev.slice()
+      next[idx] = doc
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     listDocuments()
@@ -23,12 +34,10 @@ function App() {
     setUploading(true)
     setError(null)
     try {
-      const uploaded: DocumentDto[] = []
       for (const file of Array.from(files)) {
-        const res = await uploadDocument(file)
-        uploaded.push(res.document)
+        const doc = await uploadDocument(file)
+        upsertDoc(doc)
       }
-      setDocs((prev) => [...uploaded, ...prev])
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -47,6 +56,15 @@ function App() {
     }
   }
 
+  async function handleReingest(id: string) {
+    try {
+      const doc = await reingestDocument(id)
+      upsertDoc(doc)
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
   return (
     <div className="flex h-svh">
       <DocumentPanel
@@ -55,6 +73,7 @@ function App() {
         error={error}
         onAdd={handleAdd}
         onRemove={handleRemove}
+        onReingest={handleReingest}
       />
       <main className="flex-1 min-w-0">
         <ChatPanel />

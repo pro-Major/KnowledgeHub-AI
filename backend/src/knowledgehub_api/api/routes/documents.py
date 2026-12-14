@@ -2,7 +2,14 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    UploadFile,
+    status,
+)
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,20 +17,19 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from knowledgehub_api.config import settings
 from knowledgehub_api.db import get_session
 from knowledgehub_api.logging_setup import get_logger
-from knowledgehub_api.models import Document
-
-
-log = get_logger("api.documents")
+from knowledgehub_api.models import DocStatus, Document
 from knowledgehub_api.rag.embedder import embed_texts
+from knowledgehub_api.rag.ingest import ingest_document
 from knowledgehub_api.rag.loader import load_document
 from knowledgehub_api.rag.splitter import split_documents
 from knowledgehub_api.rag.vectorstore import (
-    add_chunks,
     delete_by_document,
     list_chunks,
 )
 from knowledgehub_api.storage import delete_file, save_bytes
 
+
+log = get_logger("api.documents")
 
 router = APIRouter(prefix="/documents", tags=["documents"])
 
@@ -42,14 +48,12 @@ class DocumentOut(BaseModel):
     content_type: str
     size_bytes: int
     created_at: datetime
+    status: str
+    num_chunks: int | None = None
+    error: str | None = None
+    ingested_at: datetime | None = None
 
     model_config = {"from_attributes": True}
-
-
-class IngestResult(BaseModel):
-    document: DocumentOut
-    num_chunks: int
-    embedding_model: str
 
 
 class StoredChunk(BaseModel):
@@ -92,7 +96,7 @@ class EmbeddedChunkPreview(BaseModel):
     page: int | None
     text_preview: str
     vector_dims: int
-    vector_head: list[float]  # first 8 numbers only — the full vector is big
+    vector_head: list[float]
 
 
 class EmbeddedDocument(BaseModel):
@@ -114,18 +118,30 @@ async def list_documents(
     return list(result.scalars().all())
 
 
+@router.get("/{doc_id}", response_model=DocumentOut)
+async def get_document(
+    doc_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+) -> Document:
+    """Fetch one document — useful for polling status while ingestion runs."""
+    doc = await session.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    return doc
+
+
 @router.post(
-    "", response_model=IngestResult, status_code=status.HTTP_201_CREATED
+    "", response_model=DocumentOut, status_code=status.HTTP_202_ACCEPTED
 )
 async def upload_document(
     file: UploadFile,
+    background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_session),
-) -> IngestResult:
+) -> Document:
     """
-    Full ingest pipeline on upload:
-      1. save bytes to local FS
-      2. record row in Postgres
-      3. load -> split -> embed -> store chunks in Chroma
+    Fast path — returns as soon as the file is on disk and the row is created.
+    Actual load/split/embed/store happens in a background task.
+    Poll GET /api/documents/{id} to watch `status` move pending -> processing -> ready.
     """
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(
@@ -155,28 +171,36 @@ async def upload_document(
         content_type=file.content_type,
         size_bytes=len(data),
         storage_path=str(path),
+        status=DocStatus.PENDING,
     )
     session.add(doc)
     await session.commit()
     await session.refresh(doc)
 
-    # RAG ingest: load -> split -> embed+store
-    loaded = load_document(doc.storage_path, source_name=doc.filename)
-    chunks = split_documents(loaded)
-    try:
-        add_chunks(str(doc.id), chunks)
-    except Exception as e:
-        # Keep the file + DB row, but tell the caller the vectors didn't land.
-        raise HTTPException(
-            status_code=503,
-            detail=f"Vector store write failed (is Ollama running?): {e}",
-        )
+    # Schedule the heavy work. Runs after the response is sent.
+    background_tasks.add_task(ingest_document, doc.id)
+    log.info(f"[API] queued background ingest for document_id={doc.id}")
 
-    return IngestResult(
-        document=DocumentOut.model_validate(doc),
-        num_chunks=len(chunks),
-        embedding_model=settings.embedding_model,
-    )
+    return doc
+
+
+@router.post("/{doc_id}/reingest", response_model=DocumentOut)
+async def reingest_document(
+    doc_id: uuid.UUID,
+    background_tasks: BackgroundTasks,
+    session: AsyncSession = Depends(get_session),
+) -> Document:
+    """Re-run the pipeline for an existing document (retry a FAILED one, or bust cache)."""
+    doc = await session.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    doc.status = DocStatus.PENDING
+    doc.error = None
+    await session.commit()
+    await session.refresh(doc)
+    background_tasks.add_task(ingest_document, doc.id)
+    log.info(f"[API] queued background re-ingest for document_id={doc.id}")
+    return doc
 
 
 @router.get("/{doc_id}/loaded", response_model=LoadedDocument)
@@ -185,28 +209,18 @@ async def preview_loaded_document(
     preview_chars: int = 400,
     session: AsyncSession = Depends(get_session),
 ) -> LoadedDocument:
-    """
-    RAG Step 1 debug endpoint.
-    Runs the document loader and returns what LangChain sees:
-    one entry per Document (= per page, for PDFs).
-    """
     doc = await session.get(Document, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Not found")
-
     loaded = load_document(doc.storage_path, source_name=doc.filename)
     total_chars = sum(len(d.page_content) for d in loaded)
-
     return LoadedDocument(
         document_id=doc.id,
         filename=doc.filename,
         num_documents=len(loaded),
         total_chars=total_chars,
         documents=[
-            LoadedChunk(
-                page_content=d.page_content[:preview_chars],
-                metadata=d.metadata,
-            )
+            LoadedChunk(page_content=d.page_content[:preview_chars], metadata=d.metadata)
             for d in loaded
         ],
     )
@@ -220,19 +234,11 @@ async def preview_chunks(
     preview_chars: int = 300,
     session: AsyncSession = Depends(get_session),
 ) -> ChunkedDocument:
-    """
-    RAG Step 2 debug endpoint.
-    Loads the file, then splits it into overlapping chunks.
-    """
     doc = await session.get(Document, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Not found")
-
     loaded = load_document(doc.storage_path, source_name=doc.filename)
-    chunks = split_documents(
-        loaded, chunk_size=chunk_size, chunk_overlap=chunk_overlap
-    )
-
+    chunks = split_documents(loaded, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     return ChunkedDocument(
         document_id=doc.id,
         filename=doc.filename,
@@ -240,10 +246,7 @@ async def preview_chunks(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
         chunks=[
-            LoadedChunk(
-                page_content=c.page_content[:preview_chars],
-                metadata=c.metadata,
-            )
+            LoadedChunk(page_content=c.page_content[:preview_chars], metadata=c.metadata)
             for c in chunks
         ],
     )
@@ -257,21 +260,12 @@ async def preview_embeddings(
     limit: int = 3,
     session: AsyncSession = Depends(get_session),
 ) -> EmbeddedDocument:
-    """
-    RAG Step 3 debug endpoint.
-    Loads -> splits -> embeds (first `limit` chunks only, to keep the API bill small).
-    Returns the first 8 numbers of each vector so you can see the shape.
-    """
     doc = await session.get(Document, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Not found")
-
     loaded = load_document(doc.storage_path, source_name=doc.filename)
-    chunks = split_documents(
-        loaded, chunk_size=chunk_size, chunk_overlap=chunk_overlap
-    )
+    chunks = split_documents(loaded, chunk_size=chunk_size, chunk_overlap=chunk_overlap)
     to_embed = chunks[:limit]
-
     try:
         vectors = embed_texts([c.page_content for c in to_embed])
     except Exception as e:
@@ -279,9 +273,7 @@ async def preview_embeddings(
             status_code=503,
             detail=f"Embedding failed (is Ollama running?): {e}",
         )
-
     dims = len(vectors[0]) if vectors else 0
-
     return EmbeddedDocument(
         document_id=doc.id,
         filename=doc.filename,
@@ -307,7 +299,6 @@ async def list_stored_chunks(
     doc_id: uuid.UUID,
     session: AsyncSession = Depends(get_session),
 ) -> StoredChunksOut:
-    """Return the chunks Chroma holds for this document."""
     doc = await session.get(Document, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Not found")

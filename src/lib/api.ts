@@ -20,12 +20,18 @@ export interface ChatResponse {
   citations: Citation[]
 }
 
+export type DocStatus = "pending" | "processing" | "ready" | "failed"
+
 export interface DocumentDto {
   id: string
   filename: string
   content_type: string
   size_bytes: number
   created_at: string
+  status: DocStatus
+  num_chunks: number | null
+  error: string | null
+  ingested_at: string | null
 }
 
 async function parseError(res: Response): Promise<never> {
@@ -49,19 +55,25 @@ export async function listDocuments(): Promise<DocumentDto[]> {
   return res.json()
 }
 
-export interface IngestResult {
-  document: DocumentDto
-  num_chunks: number
-  embedding_model: string
-}
-
-export async function uploadDocument(file: File): Promise<IngestResult> {
+export async function uploadDocument(file: File): Promise<DocumentDto> {
   const form = new FormData()
   form.append("file", file)
   const res = await fetch(`${API_BASE}/api/documents`, {
     method: "POST",
     body: form,
   })
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
+export async function getDocument(id: string): Promise<DocumentDto> {
+  const res = await fetch(`${API_BASE}/api/documents/${id}`)
+  if (!res.ok) return parseError(res)
+  return res.json()
+}
+
+export async function reingestDocument(id: string): Promise<DocumentDto> {
+  const res = await fetch(`${API_BASE}/api/documents/${id}/reingest`, { method: "POST" })
   if (!res.ok) return parseError(res)
   return res.json()
 }

@@ -3,11 +3,20 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, String, func
+from sqlalchemy import BigInteger, DateTime, Integer, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from knowledgehub_api.db import Base
+
+
+# Status machine — stored as a plain string so we can evolve without
+# fighting Postgres enum migrations.
+class DocStatus:
+    PENDING = "pending"        # row created, bytes on disk, job not started yet
+    PROCESSING = "processing"  # background worker is running load/split/embed/store
+    READY = "ready"            # chunks stored, searchable
+    FAILED = "failed"          # ingestion errored — see `error` column
 
 
 class Document(Base):
@@ -24,5 +33,15 @@ class Document(Base):
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
 
+    # Ingestion state
+    status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default=DocStatus.PENDING, server_default=DocStatus.PENDING
+    )
+    num_chunks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ingested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
-__all__ = ["Base", "Document"]
+
+__all__ = ["Base", "Document", "DocStatus"]
