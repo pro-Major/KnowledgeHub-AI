@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     chroma_dir: str = "storage/chroma"
     chroma_collection: str = "documents"
 
+    # Celery / Redis
+    celery_broker_url: str = "redis://127.0.0.1:6379/0"
+    celery_result_backend: str = "redis://127.0.0.1:6379/1"
+
     @property
     def sync_database_url(self) -> str:
         """psycopg-compatible URL for Alembic (sync driver)."""

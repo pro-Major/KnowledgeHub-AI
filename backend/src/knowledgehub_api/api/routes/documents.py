@@ -4,7 +4,6 @@ from typing import Any
 
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     Depends,
     HTTPException,
     UploadFile,
@@ -19,9 +18,9 @@ from knowledgehub_api.db import get_session
 from knowledgehub_api.logging_setup import get_logger
 from knowledgehub_api.models import DocStatus, Document
 from knowledgehub_api.rag.embedder import embed_texts
-from knowledgehub_api.rag.ingest import ingest_document
 from knowledgehub_api.rag.loader import load_document
 from knowledgehub_api.rag.splitter import split_documents
+from knowledgehub_api.tasks import ingest_document_task
 from knowledgehub_api.rag.vectorstore import (
     delete_by_document,
     list_chunks,
@@ -135,7 +134,6 @@ async def get_document(
 )
 async def upload_document(
     file: UploadFile,
-    background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_session),
 ) -> Document:
     """
@@ -177,9 +175,9 @@ async def upload_document(
     await session.commit()
     await session.refresh(doc)
 
-    # Schedule the heavy work. Runs after the response is sent.
-    background_tasks.add_task(ingest_document, doc.id)
-    log.info(f"[API] queued background ingest for document_id={doc.id}")
+    # Hand off to Celery. Returns instantly; worker picks it up from Redis.
+    ingest_document_task.delay(str(doc.id))
+    log.info(f"[API] enqueued Celery ingest for document_id={doc.id}")
 
     return doc
 
@@ -187,7 +185,6 @@ async def upload_document(
 @router.post("/{doc_id}/reingest", response_model=DocumentOut)
 async def reingest_document(
     doc_id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     session: AsyncSession = Depends(get_session),
 ) -> Document:
     """Re-run the pipeline for an existing document (retry a FAILED one, or bust cache)."""
@@ -198,8 +195,8 @@ async def reingest_document(
     doc.error = None
     await session.commit()
     await session.refresh(doc)
-    background_tasks.add_task(ingest_document, doc.id)
-    log.info(f"[API] queued background re-ingest for document_id={doc.id}")
+    ingest_document_task.delay(str(doc.id))
+    log.info(f"[API] enqueued Celery re-ingest for document_id={doc.id}")
     return doc
 
 
