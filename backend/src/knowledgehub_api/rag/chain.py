@@ -49,6 +49,25 @@ class RagAnswer:
     model: str
 
 
+def _extract_text(content) -> str:
+    """
+    LangChain chat models can return either a plain string or a list of
+    content parts like [{'type': 'text', 'text': '...'}, ...] (Gemini does this).
+    Normalize both to a single string.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for p in content:
+            if isinstance(p, str):
+                parts.append(p)
+            elif isinstance(p, dict) and p.get("type") == "text":
+                parts.append(p.get("text", ""))
+        return "".join(parts)
+    return str(content)
+
+
 def _format_context(chunks: list[RetrievedChunk]) -> str:
     """Render retrieved chunks as a labeled block the LLM can cite."""
     if not chunks:
@@ -105,7 +124,7 @@ async def answer_question(
              f"messages={len(messages)}")
     with timed(log, "[RAG:LLM]", "awaiting model response"):
         result = await model.ainvoke(messages)
-    content = result.content if isinstance(result.content, str) else str(result.content)
+    content = _extract_text(result.content)
     log.info(f"[RAG:LLM] answer_chars={len(content)} citations={len(chunks)}")
 
     return RagAnswer(

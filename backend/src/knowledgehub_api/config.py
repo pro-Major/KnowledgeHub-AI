@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str | None = None
     openai_api_key: str | None = None
     gemini_api_key: str | None = None
-    chat_model: str = "claude-sonnet-5-5"
+    chat_model: str = "gemini-2.5-flash"
     chat_temperature: float = 0.2
 
     # Local embeddings via Ollama
