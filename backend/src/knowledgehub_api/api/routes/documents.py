@@ -13,6 +13,11 @@ from knowledgehub_api.models import Document
 from knowledgehub_api.rag.embedder import embed_texts
 from knowledgehub_api.rag.loader import load_document
 from knowledgehub_api.rag.splitter import split_documents
+from knowledgehub_api.rag.vectorstore import (
+    add_chunks,
+    delete_by_document,
+    list_chunks,
+)
 from knowledgehub_api.storage import delete_file, save_bytes
 
 
@@ -35,6 +40,24 @@ class DocumentOut(BaseModel):
     created_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class IngestResult(BaseModel):
+    document: DocumentOut
+    num_chunks: int
+    embedding_model: str
+
+
+class StoredChunk(BaseModel):
+    id: str
+    text: str
+    metadata: dict[str, Any]
+
+
+class StoredChunksOut(BaseModel):
+    document_id: uuid.UUID
+    num_chunks: int
+    chunks: list[StoredChunk]
 
 
 class LoadedChunk(BaseModel):
@@ -88,12 +111,18 @@ async def list_documents(
 
 
 @router.post(
-    "", response_model=DocumentOut, status_code=status.HTTP_201_CREATED
+    "", response_model=IngestResult, status_code=status.HTTP_201_CREATED
 )
 async def upload_document(
     file: UploadFile,
     session: AsyncSession = Depends(get_session),
-) -> Document:
+) -> IngestResult:
+    """
+    Full ingest pipeline on upload:
+      1. save bytes to local FS
+      2. record row in Postgres
+      3. load -> split -> embed -> store chunks in Chroma
+    """
     if file.content_type not in ALLOWED_TYPES:
         raise HTTPException(
             status_code=415,
@@ -121,7 +150,24 @@ async def upload_document(
     session.add(doc)
     await session.commit()
     await session.refresh(doc)
-    return doc
+
+    # RAG ingest: load -> split -> embed+store
+    loaded = load_document(doc.storage_path, source_name=doc.filename)
+    chunks = split_documents(loaded)
+    try:
+        add_chunks(str(doc.id), chunks)
+    except Exception as e:
+        # Keep the file + DB row, but tell the caller the vectors didn't land.
+        raise HTTPException(
+            status_code=503,
+            detail=f"Vector store write failed (is Ollama running?): {e}",
+        )
+
+    return IngestResult(
+        document=DocumentOut.model_validate(doc),
+        num_chunks=len(chunks),
+        embedding_model=settings.embedding_model,
+    )
 
 
 @router.get("/{doc_id}/loaded", response_model=LoadedDocument)
@@ -247,6 +293,23 @@ async def preview_embeddings(
     )
 
 
+@router.get("/{doc_id}/stored", response_model=StoredChunksOut)
+async def list_stored_chunks(
+    doc_id: uuid.UUID,
+    session: AsyncSession = Depends(get_session),
+) -> StoredChunksOut:
+    """Return the chunks Chroma holds for this document."""
+    doc = await session.get(Document, doc_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    rows = list_chunks(str(doc.id))
+    return StoredChunksOut(
+        document_id=doc.id,
+        num_chunks=len(rows),
+        chunks=[StoredChunk(**r) for r in rows],
+    )
+
+
 @router.delete("/{doc_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     doc_id: uuid.UUID,
@@ -255,6 +318,7 @@ async def delete_document(
     doc = await session.get(Document, doc_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="Not found")
+    delete_by_document(str(doc.id))
     delete_file(doc.storage_path)
     await session.delete(doc)
     await session.commit()

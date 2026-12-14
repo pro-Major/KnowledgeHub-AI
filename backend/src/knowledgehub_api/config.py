@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     storage_dir: str = "storage/documents"
     max_upload_bytes: int = 25 * 1024 * 1024  # 25 MB
 
+    # Chroma vector store (local, persistent)
+    chroma_dir: str = "storage/chroma"
+    chroma_collection: str = "documents"
+
     @property
     def sync_database_url(self) -> str:
         """psycopg-compatible URL for Alembic (sync driver)."""

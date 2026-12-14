@@ -25,7 +25,8 @@ function App() {
     try {
       const uploaded: DocumentDto[] = []
       for (const file of Array.from(files)) {
-        uploaded.push(await uploadDocument(file))
+        const res = await uploadDocument(file)
+        uploaded.push(res.document)
       }
       setDocs((prev) => [...uploaded, ...prev])
     } catch (e) {

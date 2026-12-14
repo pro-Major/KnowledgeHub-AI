@@ -7,9 +7,17 @@ export interface ChatMessage {
   content: string
 }
 
+export interface Citation {
+  source: string
+  page: number | null
+  chunk_index: number | null
+  score: number
+}
+
 export interface ChatResponse {
   content: string
   model: string
+  citations: Citation[]
 }
 
 export interface DocumentDto {
@@ -41,7 +49,13 @@ export async function listDocuments(): Promise<DocumentDto[]> {
   return res.json()
 }
 
-export async function uploadDocument(file: File): Promise<DocumentDto> {
+export interface IngestResult {
+  document: DocumentDto
+  num_chunks: number
+  embedding_model: string
+}
+
+export async function uploadDocument(file: File): Promise<IngestResult> {
   const form = new FormData()
   form.append("file", file)
   const res = await fetch(`${API_BASE}/api/documents`, {
