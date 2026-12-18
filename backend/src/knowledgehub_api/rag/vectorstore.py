@@ -64,6 +64,9 @@ def add_chunks(document_id: str, chunks: list[Document]) -> list[str]:
     with timed(log, "[RAG:STORE]", "Chroma.add_documents (embed + persist)"):
         returned = get_vectorstore().add_documents(documents=chunks, ids=ids)
     log.info(f"[RAG:STORE] stored {len(returned)} chunk(s)")
+    # Lazy import — avoids an import cycle with retriever at module load.
+    from knowledgehub_api.rag.retriever import invalidate_bm25_cache
+    invalidate_bm25_cache()
     return returned
 
 
@@ -71,6 +74,8 @@ def delete_by_document(document_id: str) -> None:
     """Remove every chunk that belongs to a document."""
     log.info(f"[RAG:STORE] delete chunks where document_id={document_id}")
     get_vectorstore().delete(where={"document_id": document_id})
+    from knowledgehub_api.rag.retriever import invalidate_bm25_cache
+    invalidate_bm25_cache()
 
 
 def count_chunks(document_id: str | None = None) -> int:

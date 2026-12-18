@@ -25,6 +25,7 @@ class ChatMessage(BaseModel):
 class ChatRequest(BaseModel):
     messages: list[ChatMessage] = Field(min_length=1)
     k: int = 4
+    mode: Literal["vector", "bm25", "hybrid"] | None = None  # None → settings default
 
 
 class CitationOut(BaseModel):
@@ -61,7 +62,7 @@ async def chat(req: ChatRequest) -> ChatResponse:
     )
 
     try:
-        ans = await answer_question(question, history=history, k=req.k)
+        ans = await answer_question(question, history=history, k=req.k, mode=req.mode)
     except RuntimeError as e:
         raise HTTPException(status_code=503, detail=str(e))
 
@@ -91,8 +92,12 @@ class RetrieveResponse(BaseModel):
 
 
 @router.get("/retrieve", response_model=RetrieveResponse)
-def debug_retrieve(q: str, k: int = 4) -> RetrieveResponse:
-    chunks = retrieve(q, k=k)
+def debug_retrieve(
+    q: str,
+    k: int = 4,
+    mode: Literal["vector", "bm25", "hybrid"] | None = None,
+) -> RetrieveResponse:
+    chunks = retrieve(q, k=k, mode=mode)
     return RetrieveResponse(
         query=q,
         k=k,

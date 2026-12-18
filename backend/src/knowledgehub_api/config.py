@@ -43,6 +43,10 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://127.0.0.1:6379/0"
     celery_result_backend: str = "redis://127.0.0.1:6379/1"
 
+    # Retrieval: "vector" | "bm25" | "hybrid"
+    retrieval_mode: str = "hybrid"
+    rrf_k: int = 60  # RRF constant; 60 is the classical default
+
     @property
     def sync_database_url(self) -> str:
         """psycopg-compatible URL for Alembic (sync driver)."""

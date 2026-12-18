@@ -97,13 +97,15 @@ async def answer_question(
     question: str,
     history: list[tuple[str, str]] | None = None,
     k: int = 4,
+    mode: str | None = None,
 ) -> RagAnswer:
     """
     history is a list of (role, content) pairs from earlier in the conversation,
     where role is 'user' or 'assistant'. The current question is NOT in history.
+    mode: 'vector' | 'bm25' | 'hybrid' | None (defaults to settings.retrieval_mode).
     """
-    log.info(f"[RAG:CHAIN] start question='{question[:80]}' k={k}")
-    chunks = retrieve(question, k=k)
+    log.info(f"[RAG:CHAIN] start question='{question[:80]}' k={k} mode={mode or 'default'}")
+    chunks = retrieve(question, k=k, mode=mode)
     context = _format_context(chunks)
 
     log.info(
